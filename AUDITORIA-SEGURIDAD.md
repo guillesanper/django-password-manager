@@ -2,27 +2,33 @@
 
 **Proyecto:** Django 5.1 + DRF + JWT / React-Vite / PostgreSQL / Redis / MinIO / Docker
 **Rama auditada:** `tokens` (último commit previo a la intervención: `add989a`)
-**Fecha:** 21 de julio de 2026 (actualizado el 25 de julio de 2026)
-**Estado:** Fase 0 y Fase 1 aplicadas. **Fase 2 (rearquitectura zero-knowledge) COMPLETA:
-pasos 21–28 aplicados, sin commitear** — verificación estática completa; **verificación en
-contenedor y en navegador iniciada (25 jul), ver §7·octies y §7·nonies.** El **paso 28**
-(SSE-S3 de MinIO + retirada de la Fernet de aplicación + purga del `FileField` legado) está
-aplicado y el flujo de ficheros se ejerció de extremo a extremo en navegador. Fase 3 pendiente.
+**Fecha:** 21 de julio de 2026 (actualizado el 1 de diciembre de 2026)
+**Estado:** Fases 0, 1 y 2 aplicadas, commiteadas e integradas en `main`. Los hallazgos nuevos
+N3–N17 (§7·decies) están cerrados, cada uno con su test. Fase 3 en curso.
 
-> **Aviso de estado (25 jul 2026).** Todo lo que este documento marca como aplicado en las
-> Fases 1 **y 2** se comprobó **de forma estática** (`py_compile` en el backend, `npx tsc -b` en el
-> frontend —el typecheck real; `tsc --noEmit` da falso "limpio" porque el tsconfig raíz sólo tiene
-> `references`—, `nginx -t`, pruebas en aislado del código real con dobles). **El 25 jul se levantó
-> la pila por primera vez** desde que empezó la Fase 1: la migración `0025` (purga del paso 26) se
-> aplicó en contenedor sin error sobre BD fresca, y aparecieron **dos fallos de integración de
-> runtime que el estático no detecta** (AES-GCM `additionalData`; falta del flujo de desbloqueo),
-> ya corregidos — detalle y estado de confirmación en **§7·octies**. El resto de criterios de
-> aceptación de §10 (curl de cabeceras, rate-limit, `pg_dump`, integridad AEAD…) siguen pendientes.
-> Nada de la Fase 1 ni de la Fase 2 está commiteado: los commits los gestiona el usuario.
+> **Estado a 1 de diciembre de 2026.**
 >
-> **Lo aplicado de la Fase 2 está en §7·quater** (análogo a §7·bis). Cuando el código y el
-> diseño de este documento discrepen por lo ya implementado, **manda el código**; la
-> arquitectura objetivo de §8 sigue siendo la referencia de diseño.
+> - **Commits de las fases:** Fase 0 en `2d360a5`; Fase 1 en `73bd0df`; Fase 2 en `98b8d95` y
+>   `51958d1`; arreglos finales (N2 y M10) en `26b4c97`. Desde octubre, cada hallazgo nuevo
+>   va en su propia PR (§7·decies).
+> - **De los 30 hallazgos originales, 28 están cerrados.** Quedan parciales **M3** (falta la
+>   cuota de almacenamiento por usuario) y **M9** (el registro ya verifica el email; falta MFA y
+>   el aviso de login desde un dispositivo nuevo). M4, M7 y M10 figuraban como abiertos, pero el
+>   código los había cerrado en `98b8d95` y `26b4c97`; esta revisión lo corrige (§2 y §5).
+> - **Verificación.** Ya no es sólo estática. L0, L1 y L3 (vitest) están en verde. L2 se ha
+>   ejecutado contra las dos pilas por HTTP real: `stack_prod` el 28 de julio (gunicorn, TLS,
+>   nginx) y `stack_dev` el 29 de julio. Falta el bloque serie de rate limit (A3-b, A4-c y
+>   A12-c) y los guiones manuales de L4 (A6-b, M3-b y TOTP de M9). Correspondencia con los
+>   criterios de aceptación en §10.
+> - **Sin integrar:** N18 (usuarios de Postgres separados, copias, mantenimiento programado,
+>   alertas, `/admin/` y nginx) está en la rama `ops/backups-mantenimiento-alertas`. Hasta que
+>   llegue a `main`, `flushexpiredtokens` sigue sin programar y no hay alertas.
+>
+> Las secciones §3–§7·nonies son el registro histórico de cada fase y se conservan tal como se
+> escribieron. Sus avisos de "sin commitear" o "pendiente de contenedor" describen el momento
+> en que se redactaron. **El estado vigente está en esta cabecera, §2 y §9.** Si el código y
+> este documento discrepan, **manda el código**. La arquitectura objetivo de §8 sigue siendo la
+> referencia de diseño.
 
 ---
 
@@ -97,16 +103,16 @@ Severidad: **C** = crítico (explotable hoy, compromete todas las bóvedas), **A
 | A10 | Infraestructura expuesta con credenciales por defecto | A | ✅ Cerrado · ✔️ A10-a (L0) | **Fase 0** |
 | A11 | `runserver` en producción, `DEBUG=1`, volumen de código | A | ✅ Cerrado · ✔️ A11-a (L0) | **Fase 0** |
 | A12 | Nginx sin TLS, sin cabeceras, sin `limit_req` | A | ✅ **Cerrado (Fase 1, paso 16)** · ✔️ A12-a (L0) | Fase 1 |
-| M1 | `str(e)` devuelto al cliente | M | ✅ **Cerrado (Fase 1, paso 15)** · ❌xfail M1 (L0, straggler `general_views.py:147`) | Fase 1 |
+| M1 | `str(e)` devuelto al cliente | M | ✅ **Cerrado (Fase 1, paso 15)** · ✔️ M1 (L0) · ❌xfail M1 (L0): queda un `str(e)` en `api_password_generator`, excepción deliberada (ver §5) | Fase 1 |
 | M2 | `ENCRYPTION_KEY` efímera por proceso | M | ✅ Cerrado *hacia delante* | **Fase 0** |
 | M3 | DoS aplicativo (generador y subida de ficheros) | M | ⚠️ **Generador acotado ✅ Fase 1 (paso 17)**; subida y descarga a trozos ✅ N12; falta la cuota por usuario | Fase 1/3 |
-| M4 | `Content-Type` de descarga controlado por el usuario | M | ❌ Abierto | Fase 3 |
+| M4 | `Content-Type` de descarga controlado por el usuario | M | ✅ **Cerrado (Fase 2, `98b8d95`)**: `octet-stream` + `attachment` + `nosniff` · ✔️ M4 (L2 `stack_prod`) | Fase 2 |
 | M5 | CVEs conocidos en dependencias | M | ✅ **Cerrado (N16: `8df3194`)** · ✔️ M5 (L0, pip-audit con `red`) | §7·decies |
 | M6 | `IGNORE_EXCEPTIONS: True` → seguridad *fail-open* | M | ✅ **Cerrado (Fase 1, paso 19)** | Fase 1 |
-| M7 | Código muerto/roto (`api_unlock_all_accounts`, …) | M | ⚠️ `upload_file_combined` (GET→POST) ✅ adelantado en Fase 1; resto: Fase 3 | Fase 3 |
+| M7 | Código muerto/roto (`api_unlock_all_accounts`, …) | M | ✅ **Cerrado**: `upload_file_combined` pasó a POST en la Fase 1 y `api_unlock_all_accounts` se eliminó con su ruta en la Fase 2 (`98b8d95`) · sin test propio | Fase 1/2 |
 | M8 | Imposible rotar la clave maestra | M | ✅ **Cerrado (Fase 2, paso 25: rotación zero-knowledge, re-envuelve la VaultKey sin re-cifrar)** | Fase 2 |
 | M9 | Sin MFA ni verificación de email | M | ⚠️ **Parcial**: el registro verifica el email (N17) · ✔️ N17 (L1); sin MFA | Fase 3 |
-| M10 | `getattr("settings", …)` sobre la cadena literal | M | ❌ Abierto · ✔️ M10 (L0) | Fase 3 |
+| M10 | `getattr("settings", …)` sobre la cadena literal | M | ✅ **Cerrado (`26b4c97`)** · ✔️ M10 (L0) | Fase 2 |
 | M11 | Comparación de secretos con `==` | M | ✅ Cerrado | **Fase 0** |
 | M12 | `SecurityLoggingMiddleware` bloquea por subcadenas | M | ✅ **Cerrado (Fase 1, paso 18)** | Fase 1 |
 | N7 | Ajustes de seguridad que nadie lee; `TOKEN_OBTAIN_SERIALIZER` a un módulo inexistente | M | ✅ **Cerrado (`a67d7ce`, `3628fdf`, `aade612`)** · ✔️ N7 (L0) | §7·decies |
@@ -425,16 +431,16 @@ consola de MinIO.
 
 | ID | Hallazgo | Detalle |
 |----|----------|---------|
-| **M1** ✅ | Fuga de detalles internos | **Cerrado en Fase 1 (paso 15):** 31 fugas → `logger.exception` + mensaje genérico, conservando `error` y el estado. Incluye la frontera con `minio_service.py`. Ver §7·bis. |
+| **M1** ✅ | Fuga de detalles internos | **Cerrado en Fase 1 (paso 15):** 31 fugas → `logger.exception` + mensaje genérico, conservando `error` y el estado. Incluye la frontera con `minio_service.py`. Ver §7·bis. **Queda un `str(e)` a propósito** en `api_password_generator`: sólo envuelve el `ValueError` de `_bounded_int`, cuyo texto está redactado para el cliente (nombre del parámetro y límites). El test L0 lo mantiene como xfail estricto: si se retira, el XPASS avisa. |
 | **M2** ✅ | `ENCRYPTION_KEY` efímera | Ver §6, hecho 2. Cerrado *hacia delante*. |
 | **M3** ⚠️ | DoS aplicativo | **Generador acotado en Fase 1 (paso 17)**: `count ∈ [1,20]`, `length ∈ [8,128]`, `_bounded_int` → 400 en vez de 500. La subida que se lee íntegra y se cifra dos veces en RAM sigue abierta (streaming: Fase 3). Trampa: el endpoint acotado no lo llama nadie (corrección 12). **Oct 2026:** el doble cifrado desapareció en el paso 28; subida y descarga pasan ya a trozos (N12, §7·decies). Queda la cuota por usuario. |
-| **M4** ❌ | `Content-Type` controlado por el usuario | El tipo de la descarga se deriva del nombre del fichero subido (`text/html`, `image/svg+xml` incluidos) → XSS almacenado si algún flujo lo sirve inline. |
+| **M4** ✅ | `Content-Type` controlado por el usuario | El tipo de la descarga se deriva del nombre del fichero subido (`text/html`, `image/svg+xml` incluidos) → XSS almacenado si algún flujo lo sirve inline. **Cerrado en la Fase 2 (`98b8d95`):** con zero-knowledge el servidor no conoce el nombre ni el tipo. `download_file_combined` responde siempre con `application/octet-stream`, `Content-Disposition: attachment; filename="download.bin"`, `nosniff` y `no-store`; el cliente pone el nombre real tras descifrar. Lo comprueba `test_m4_cabeceras_de_descarga` (L2 `stack_prod`). |
 | **M5** ✅ | CVEs en dependencias | `cryptography==41.0.7`, `Django==5.1` (sin parches 5.1.x), `requests==2.31.0`, `urllib3==2.0.7`. Sin fijado de hashes ni escaneo en CI. **Oct 2026 (N16):** pip-audit encontraba siete paquetes con avisos; todos actualizados, `requirements.txt` fijado con hashes desde `requirements.in` y pip-audit sin avisos. Ver N16 (§7·decies). |
 | **M6** ✅ | Seguridad *fail-open* | **Cerrado en Fase 1 (paso 19):** `IGNORE_EXCEPTIONS: False` + `cache_utils.py` con política explícita por uso (`strict_*` deniega con 503; `lenient_*` observa y sigue) + timeouts de socket a 2 s. Ver §7·bis. |
-| **M7** ⚠️ | Código muerto/roto | `upload_file_combined` (`@api_view(['GET'])` que leía `request.FILES`) **corregido a POST en Fase 1** (adelantado). `api_unlock_all_accounts` sigue siendo GET con guarda → 405 siempre, y su `decrypt_password` con argumentos desplazados: Fase 3. |
+| **M7** ✅ | Código muerto/roto | `upload_file_combined` (`@api_view(['GET'])` que leía `request.FILES`) **corregido a POST en Fase 1** (adelantado). `api_unlock_all_accounts` (GET con guarda → 405 siempre, y su `decrypt_password` con argumentos desplazados) **se eliminó con su ruta en la Fase 2** (paso 23, `98b8d95`), y `decrypt_password` desapareció con la purga del paso 27. El test L1 de M7 del plan (la ruta ya no resuelve) no se llegó a escribir. |
 | **M8** ✅ | Imposible rotar la clave maestra | **Cerrado en Fase 2 (paso 25):** `change_master_key` verifica la maestra actual con `guard_auth_key` y reemplaza `UserCrypto`; `rotateMasterPassword` re-envuelve la **misma** VaultKey con la EncKey nueva (sin re-cifrar la bóveda ni tocar las privadas), y `masterKeyService.changeMasterKey` queda cableado. Ver §7·quinquies. |
 | **M9** ⚠️ | Sin MFA ni anti-phishing | Había un `TRUSTED_DEVICES.REQUIRE_2FA_FOR_NEW_DEVICES` en settings **sin ninguna implementación** detrás (retirado como ajuste muerto, N7). El registro verifica el email desde N17. Sigue sin MFA y sin aviso por correo de login desde dispositivo nuevo. |
-| **M10** ❌ | `getattr` sobre una cadena literal | `getattr("settings", 'SESSION_COOKIE_SECURE', True)` en `middleware.py`: se hace `getattr` sobre la cadena `"settings"`, no sobre el módulo, así que **siempre devuelve el default**. |
+| **M10** ✅ | `getattr` sobre una cadena literal | `getattr("settings", 'SESSION_COOKIE_SECURE', True)` en `middleware.py`: se hace `getattr` sobre la cadena `"settings"`, no sobre el módulo, así que **siempre devuelve el default**. **Cerrado en `26b4c97`**; lo ancla `test_m10_sin_getattr_settings_en_middleware` (L0). |
 | **M11** ✅ | Comparación de secretos con `==` | Cerrado en Fase 0 con `hmac.compare_digest`. Ver §7 (F0-1). |
 | **M12** ✅ | Bloqueo por subcadenas | **Cerrado en Fase 1 (paso 18):** detección sólo por ruta y método, umbral 12 sondeos/10 min → 403 15 min, User-Agent sólo registra. Era peor de lo descrito (correcciones 9 y 10). Ver §7·bis. |
 
@@ -853,13 +859,18 @@ gobernado por esta CSP); nada de eso llega a producción.
 - **`PasswordGeneratorPage.tsx` genera con `Math.random()`**, no un PRNG criptográfico. Es el
   generador que la app usa de verdad; el endpoint del backend (`secrets.randbelow`, correcto)
   no tiene consumidor vivo. No estaba en la auditoría. **Pendiente de visto bueno** pasarlo a
-  `crypto.getRandomValues`.
+  `crypto.getRandomValues`. *(Resuelto en `26b4c97` como N2: `passwordGenerator.ts` con
+  `crypto.getRandomValues`.)*
 - **`security_views.py` conserva un `verify_master_key` crudo sin guardián** (código muerto
   bajo el 501 de F0-3): al revivirlo en Fase 2 hay que meterle `guard_master_password`.
+  *(Resuelto: se borró con el código muerto de `security_views` en el paso 26, `51958d1`. El
+  `verify_master_key` vivo está en `masterkey_views.py` y verifica la `auth_key` derivada.)*
 - **`api_unlock_all_accounts` tiene el guardián puesto pero nunca se ejecuta**: sigue siendo
-  `@api_view(['GET'])` con guarda `!= 'POST'` → 405 siempre (M7, Fase 3).
+  `@api_view(['GET'])` con guarda `!= 'POST'` → 405 siempre (M7, Fase 3). *(Resuelto: la
+  vista y su ruta se eliminaron en el paso 23, `98b8d95`.)*
 - **Mantenimiento:** con `ROTATE_REFRESH_TOKENS`, `token_blacklist_outstandingtoken` crece una
-  fila por renovación. Hay que programar `manage.py flushexpiredtokens` (ver §11).
+  fila por renovación. Hay que programar `manage.py flushexpiredtokens` (ver §11). *(Lo
+  programa N18, que aún no está en `main`.)*
 - **`CookieJWTAuthentication` corre dos veces** en las rutas que cubre
   `JWTAuthenticationMiddleware`: redundante, no incorrecto (ambas pasan).
 
@@ -2088,7 +2099,7 @@ Consecuencias directas:
 
 ## 9. Plan por fases
 
-### Fase 0 — Contención inmediata ✅ APLICADA (pendiente de verificación en contenedor)
+### Fase 0 — Contención inmediata ✅ APLICADA (`2d360a5`) · verificada en contenedor (L2: C4-b, C5-b, A10-b, A11-b)
 
 | Paso | Descripción | Hallazgos |
 |------|-------------|-----------|
@@ -2102,8 +2113,12 @@ Consecuencias directas:
 | F0-8 | Terminar sesiones y tokens vivos | — (⏳ pendiente) |
 | F0-9 | `docker-compose.override.yml` de desarrollo | — |
 
-### Fase 1 — Endurecimiento de la superficie web (semana 1) ✅ APLICADA (sin commitear, sin verificar en contenedor)
+### Fase 1 — Endurecimiento de la superficie web (semana 1) ✅ APLICADA (`73bd0df`) · verificada en contenedor salvo el rate limit
 
+> **Estado (1 dic 2026).** L2 cubre por HTTP real los pasos 8, 9, 12, 16 y 20 (A1-b, A2-c, A5,
+> N1, T3, A12-b, T2, T4 y T1-d). Los pasos 10 y 11 (A4 y A3) sólo tienen L0 y L1: su prueba
+> contra la pila es el bloque serie de L2, que falta. El paso 13 (A6) se mide a mano en L4.
+>
 > El detalle de lo realmente aplicado, con el orden de ejecución y las desviaciones respecto
 > a este plan, está en **§7·bis**. Los pasos de abajo son el plan original; se conservan como
 > referencia. Todos los 13 (8–20) están aplicados en estático. **Correcciones al plan
@@ -2152,10 +2167,11 @@ Consecuencias directas:
 > **Estado (25 jul 2026).** Pasos **21–24 (+24b) ✅ APLICADOS** (§7·quater), **paso 25 ✅ APLICADO**
 > (§7·quinquies), **paso 26 ✅ APLICADO** (purga del legado, §7·sexies), **paso 27 ✅ APLICADO**
 > (análisis de seguridad en cliente + purga de `encryption_utils`, §7·septies) y **paso 28 ✅ APLICADO**
-> (SSE-S3 de MinIO + retirada de la Fernet at-rest + purga del `FileField` legado, §7·nonies) — todo
-> sin commitear. **Fase 2 COMPLETA.** Verificación en contenedor y navegador iniciada (§7·octies:
-> desbloqueo confirmado; §7·nonies: flujo de ficheros confirmado). Los pasos de abajo son el plan
-> original; se conservan como referencia.
+> (SSE-S3 de MinIO + retirada de la Fernet at-rest + purga del `FileField` legado, §7·nonies).
+> **Fase 2 COMPLETA y commiteada** (`98b8d95`, `51958d1`). Verificación: en navegador
+> (§7·octies y §7·nonies), L3 vitest sobre `crypto.ts` y L2 `stack_dev`/`stack_prod` (C3, A7,
+> Z7, Z10/M8, Z11/A9, M2 y M4). Después la endurecieron N8, N9 y N13 (§7·decies). Los pasos de
+> abajo son el plan original; se conservan como referencia.
 
 21. ✅ **Nuevos modelos** (migración aditiva, sin tocar los antiguos):
     `UserCrypto(user, kdf_salt, kdf_params, auth_key_hash, wrapped_vault_key, crypto_version)`;
@@ -2191,29 +2207,62 @@ Consecuencias directas:
     `0026` que purga el `FileField` legado `EncryptedFile.encrypted_file`; y limpieza de la contraseña
     maestra/algoritmo muertos en los modales de ficheros. **(M2)**
 
-### Fase 3 — Defensa en profundidad y cadena de suministro (mes 2)
+### Fase 3 — Defensa en profundidad y cadena de suministro (mes 2) ⏳ EN CURSO
 
-29. **MFA (TOTP)** en el login y como segundo factor obligatorio al desbloquear la bóveda
+> **Estado (1 dic 2026).** Hechos: 31, 32, 33 y 34, y la mitad de 30. Pendientes: 29 (TOTP), el
+> aviso por correo de 30, la cuota por usuario de M3, el escaneo en CI de 31 y 35 (alertas,
+> en la rama de N18).
+
+29. ❌ **MFA (TOTP)** en el login y como segundo factor obligatorio al desbloquear la bóveda
     desde un dispositivo nuevo — es la única mitigación real del phishing, y el registro de
-    dispositivos de confianza ya está implementado a medias. **(M9)**
-30. **Verificación de email en el registro** y **notificación por correo de login desde
+    dispositivos de confianza ya está implementado a medias. **(M9)** *Pendiente. El ajuste
+    `REQUIRE_2FA_FOR_NEW_DEVICES`, sin nada detrás, se retiró en N7.*
+30. ⚠️ **Verificación de email en el registro** y **notificación por correo de login desde
     dispositivo o IP nuevos** (la detección ya existe en
-    `SessionManager.analyze_session_security`; falta el canal de aviso).
-31. **Actualizar dependencias** (`cryptography`, `Django` a la 5.1.x parcheada, `requests`,
+    `SessionManager.analyze_session_security`; falta el canal de aviso). *La verificación de
+    email está hecha (N17, `ad8ad6f` y `2d26b14`). El aviso de login nuevo, no.*
+31. ✅ **Actualizar dependencias** (`cryptography`, `Django` a la 5.1.x parcheada, `requests`,
     `urllib3`), fijar con hashes (`uv pip compile --generate-hashes`) y añadir `pip-audit` +
-    `npm audit` a CI. **(M5)**
-32. Corregir el código muerto/roto: `api_unlock_all_accounts`, `upload_file_combined`
-    **(M7)** y `getattr("settings", …)` **(M10)**.
-33. Subida de ficheros por streaming en lugar de lectura completa en memoria, y coherencia
-    entre el límite de 100 MB y `DATA_UPLOAD_MAX_MEMORY_SIZE`. **(M3)**
-34. `Content-Type` de descarga fijado a `application/octet-stream` salvo lista blanca.
-    **(M4)**
-35. Alertas en Grafana sobre `SecurityEvent`: picos de fallos de clave maestra, cambios de
-    IP en sesión, bloqueos de cuenta.
+    `npm audit` a CI. **(M5)** *Actualizadas y fijadas con hashes en N16 (`8df3194`). No hay
+    CI: el `pip-audit` lo ejecuta el test L0 de M5.*
+32. ✅ Corregir el código muerto/roto: `api_unlock_all_accounts`, `upload_file_combined`
+    **(M7)** y `getattr("settings", …)` **(M10)**. *`upload_file_combined` en la Fase 1,
+    `api_unlock_all_accounts` eliminado en la Fase 2 (`98b8d95`) y M10 en `26b4c97`.*
+33. ✅ Subida de ficheros por streaming en lugar de lectura completa en memoria, y coherencia
+    entre el límite de 100 MB y `DATA_UPLOAD_MAX_MEMORY_SIZE`. **(M3)** *Subida y descarga a
+    trozos en N12. M3 sigue parcial por la cuota por usuario.*
+34. ✅ `Content-Type` de descarga fijado a `application/octet-stream` salvo lista blanca.
+    **(M4)** *Adelantado a la Fase 2 (`98b8d95`), sin lista blanca: siempre `octet-stream`.*
+35. ⏳ Alertas en Grafana sobre `SecurityEvent`: picos de fallos de clave maestra, cambios de
+    IP en sesión, bloqueos de cuenta. *N18, sin integrar, añade alertas por correo sobre
+    servicios caídos y tasas de 5xx, 503 y 429. Todavía no distingue los bloqueos de la
+    maestra de los demás 429, ni cubre los cambios de IP.*
 
 ---
 
 ## 10. Verificación
+
+> **Estado (1 dic 2026).** Desde julio la verificación la hace la batería de
+> [PLAN-DE-PRUEBAS.md](PLAN-DE-PRUEBAS.md): L0 estático, L1 Django con BD, L2 HTTP contra la
+> pila levantada, L3 vitest y L4 manual. Lo que sigue en esta sección es la lista original y se
+> conserva como referencia. Su correspondencia con los tests:
+>
+> | Criterio de esta sección | Test | Estado |
+> |---|---|---|
+> | `check --deploy` sin W009 ni avisos TLS | C5-b | ✔️ L2 `stack_prod` |
+> | Cabeceras: CSP con nonce, HSTS, X-Frame-Options, 301 a HTTPS | A2-c, T2, T4, A12-b | ✔️ L2 `stack_prod` |
+> | 1 master y 3 workers de gunicorn; puertos internos cerrados | A11-b, A10-b | ✔️ L2 `stack_prod` |
+> | 6 descargas con el mismo `sha256` | M2 | ✔️ L2 `stack_prod` |
+> | La SPA servida entera (Vite → collectstatic → whitenoise → nginx) | T1-d | ✔️ L2 `stack_prod` |
+> | Cookies `HttpOnly` y JWT fuera del cuerpo del login | A1-b | ✔️ L2 `stack_dev` |
+> | Renovación por cookie; refresh reusado tras logout → 401 | N1, A5 | ✔️ L2 `stack_dev` |
+> | La maestra nunca viaja; rotación sin re-cifrado; bóveda privada bloqueada deniega | Z7, Z10, Z11 | ✔️ L2 `stack_dev` |
+> | Alterar un byte del `ciphertext` hace fallar el descifrado | Z2/C6 | ✔️ L3 (en cliente; no sobre la BD) |
+> | ≥5 maestras erróneas → 429, también variando `X-Forwarded-For` | A3-b, A4-c | ⏳ L2 serie, sin escribir |
+> | 10 logins por el 443 → 429 de nginx | A12-c | ⏳ L2 serie, sin escribir |
+> | 100 logins con email existente frente a inexistente | A6-b | ⏳ L4 manual |
+> | `pg_dump` sin texto claro recuperable | — | ⏳ sin test |
+> | Aviso por correo y TOTP desde dispositivo nuevo | M9 | ❌ sin implementar |
 
 ### Ya verificado (estático, en el host)
 
@@ -2248,10 +2297,11 @@ corrección 8: el proyecto no tiene tests)
   de la caché fail-closed (paso 19), 14 del `_bounded_int` (paso 17), 20 del guardián de la
   maestra (paso 11) y 8 de la decisión de `CookieJWTAuthentication` (paso 8). Todas correctas.
 
-### Pendiente — requiere `docker compose up` (Fase 0 **y** Fase 1)
+### Comprobaciones en contenedor (Fase 0 **y** Fase 1)
 
-`manage.py check` no se puede ejecutar fuera del contenedor (hecho 3). **Nada de lo siguiente
-se ha ejecutado todavía**, ni de la Fase 0 ni de la Fase 1: la pila no se ha levantado.
+`manage.py check` no se puede ejecutar fuera del contenedor (hecho 3). *Cuando se escribió esta
+lista la pila no se había levantado. Hoy la mayoría la ejecuta L2; ver la tabla al principio de
+§10. Los comandos sirven para comprobarlo a mano.*
 
 > **La red cambió de direccionamiento (paso 10).** Antes de levantar hay que
 > `docker compose -f docker-compose.yml down` (**SIN `-v`**), o el `up` falla con "network
@@ -2283,7 +2333,7 @@ docker compose -f docker-compose.yml exec redis redis-cli ping   # → NOAUTH Au
 `ENCRYPTION_KEY` fija y 3 workers, **descargar el mismo fichero 6 veces debe dar siempre el
 mismo `sha256`** (M2 cerrado hacia delante, hecho 2) — el arreglo de M7 ya lo permite.
 
-### Criterios de aceptación de la Fase 1 — PENDIENTES de contenedor
+### Criterios de aceptación de la Fase 1 (estado en la tabla al principio de §10)
 
 - `curl -kI https://localhost/` → cabeceras `Content-Security-Policy` (con `script-src` que
   incluye un `nonce-…` y **sin** `unsafe-inline` en `script-src`),
@@ -2389,6 +2439,21 @@ docker compose -f docker-compose.yml exec web python manage.py flushexpiredtoken
 ---
 
 ## 12. Recomendación final
+
+> **Actualización (1 dic 2026).** La condición que pone esta sección se ha cumplido: la Fase 2
+> está completa y C1 cerrado por construcción. El servidor guarda blobs AEAD que no puede
+> descifrar, y un volcado de la base ya no da acceso a las bóvedas. Lo que queda antes de
+> abrirlo a usuarios reales:
+>
+> 1. **Terminar la verificación:** el bloque serie de rate limit en L2 (A3-b, A4-c, A12-c), los
+>    guiones L4 (A6-b, M3-b) y el criterio de `pg_dump`.
+> 2. **Integrar N18:** copias, purgas programadas, alertas y un usuario de Postgres sin DDL
+>    para la app. Sin eso no hay recuperación ante la pérdida de un volumen.
+> 3. **M9:** TOTP y aviso de login desde un dispositivo nuevo. El zero-knowledge protege de quien
+>    lee la base, pero no de quien roba la contraseña maestra por phishing.
+> 4. **M3:** cuota de almacenamiento por usuario.
+>
+> El texto original sigue debajo como registro de la recomendación de julio.
 
 La Fase 0 cerró las vías por las que el sistema se desangraba hacia fuera: logs, credenciales
 públicas, puertos abiertos y un servidor de desarrollo en producción. La **Fase 1** ha
